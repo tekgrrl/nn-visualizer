@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watching a neuron learn</title>
+<meta name="claude:search" content="An interactive explainer that trains a small 784-25-25-10 neural network on MNIST handwritten digits in the browser, one image at a time. For a chosen first-layer neuron it shows the training image, that step's weight update and the neuron's 28 by 28 weight map side by side, so you can watch the weights build up. It also shows how strongly the neuron fired and a pixels-times-weights map of which parts of the digit pushed it on or held it back. Includes play, step and speed controls, learning rate, sigmoid or ReLU, weight decay, output probabilities and a test accuracy chart.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#111318,#eef1f5);--mute:light-dark(#5a606b,#9aa3ae);
+--panel:light-dark(#f3f4f6,#161a21);--rule:light-dark(#dfe2e7,#2a3039);
+--pos:light-dark(#e6261f,#ff5048);--neg:light-dark(#0a5cff,#4f8eff);--amb:#ffb400;--grn:light-dark(#00a05a,#25c47c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;font-weight:800;margin:0 0 12px}
+h2{font-size:clamp(22px,2.6vw,28px);line-height:1.15;font-weight:800;margin:0 0 10px}
+h3{font-size:17px;margin:0 0 8px;font-weight:800}
+p{margin:0 0 12px;max-width:68ch}
+.lede{font-size:17px}
+.mute{color:var(--mute)}
+#status{font-weight:600;color:var(--mute);margin:0}
+header.band{padding-bottom:8px}
+
+/* the three-panel flow */
+.flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px}
+figure{margin:0}
+figcaption{font-weight:800;font-size:16px;margin-bottom:8px;line-height:1.25;min-height:2.5em;display:flex;align-items:flex-end}
+canvas.map{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated;border:1px solid var(--rule);border-radius:6px;background:var(--bg)}
+.info{font-size:15px;margin:8px 0 0;min-height:3em;color:var(--mute)}
+.info b{color:var(--ink)}
+.link{display:grid;justify-items:center;gap:8px;width:clamp(70px,9vw,120px);padding-top:2em}
+.op{font-weight:800;font-size:15px;text-align:center;line-height:1.2}
+.op small{display:block;font-weight:600;color:var(--mute);font-size:13px;margin-top:4px}
+.track{position:relative;height:8px;width:100%;background:var(--pos);border-radius:4px}
+.track::before,.track::after{content:"";position:absolute;top:50%;width:16px;height:16px;border-radius:50%;background:var(--bg);border:4px solid var(--pos);transform:translateY(-50%)}
+.track::before{left:-6px}.track::after{right:-6px}
+.key{display:flex;align-items:center;gap:10px;margin-top:16px;font-size:14px;color:var(--mute);flex-wrap:wrap}
+.key i{display:block;width:160px;height:12px;border-radius:3px;background:linear-gradient(90deg,var(--neg),var(--bg) 50%,var(--pos));border:1px solid var(--rule)}
+
+/* controls */
+.controls{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:end;margin-top:24px;padding-top:20px;border-top:1px solid var(--rule)}
+button,select{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);padding:0 16px;cursor:pointer}
+button.primary{background:var(--ink);color:var(--bg);min-width:110px;font-weight:800}
+button:disabled,select:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--amb);outline-offset:2px}
+label.f{display:grid;gap:4px;font-size:14px;font-weight:600;color:var(--mute)}
+label.chk{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:600;cursor:pointer}
+label.chk input{width:22px;height:22px;accent-color:var(--ink)}
+
+/* second band */
+.alt{background:var(--panel)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:clamp(20px,3vw,40px)}
+.meter.act::after{display:none}#aBar{position:absolute;left:0;top:0;bottom:0;background:var(--amb)}
+.sub{font-weight:800;font-size:15px;margin:14px 0 6px}
+canvas.small{max-width:240px}
+.meter{position:relative;height:28px;background:var(--bg);border:1px solid var(--rule);border-radius:6px;margin:10px 0 8px;overflow:hidden}
+.meter::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--ink)}
+#dBar{position:absolute;top:0;bottom:0}
+.dval{font-size:clamp(28px,3.4vw,40px);font-weight:800;line-height:1}
+.probs{display:grid;gap:4px;margin-top:10px}
+.pr{display:grid;grid-template-columns:1.4em minmax(0,1fr) 3.4em;gap:8px;align-items:center;font-size:14px}
+.pr span:first-child{font-weight:800;text-align:center}
+.pr .b{height:16px;background:var(--bg);border-radius:3px;overflow:hidden;border:1px solid var(--rule)}
+.pr .b i{display:block;height:100%;background:var(--mute)}
+.pr.lab .b i{background:var(--grn)}
+.pr.wrong .b i{background:var(--pos)}
+.pr span:last-child{text-align:right;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:10px;max-width:340px}
+.grid button{padding:0;border:2px solid transparent;border-radius:6px;min-height:0;background:none;position:relative}
+.grid button canvas{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated;border-radius:4px}
+.grid button[aria-pressed=true]{border-color:var(--amb);box-shadow:0 0 0 2px var(--amb)}
+
+/* stats */
+.figs{display:flex;flex-wrap:wrap;gap:16px 40px;margin:8px 0 16px}
+.fig b{display:block;font-size:clamp(30px,4vw,46px);line-height:1;font-weight:800}
+.fig span{font-size:14px;color:var(--mute)}
+#acc b{color:var(--grn)}
+svg#chart{display:block;width:100%;height:220px}
+.explain .cols p{font-size:16px}
+.eqn{font-weight:800;font-size:18px;padding:10px 14px;background:var(--panel);border-radius:6px;display:inline-block;margin-bottom:12px}
+footer{font-size:14px;color:var(--mute)}
+
+@media(max-width:720px){
+ .flow{grid-template-columns:minmax(0,1fr)}
+ .flow figure{max-width:340px;width:100%;justify-self:center}
+ figcaption{min-height:0}
+ .link{width:100%;max-width:340px;justify-self:center;padding:4px 0;grid-template-columns:auto minmax(0,1fr);align-items:center}
+ .op{text-align:left}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+ <h1>Watching a neuron learn</h1>
+ <p class="lede">A 784 → 25 → 25 → 10 network learns handwritten digits one image at a time. For the first-layer neuron you pick, each training step adds a faint copy of the image to the neuron's weights, or subtracts one. Over thousands of steps, those copies add up to the pattern on the right.</p>
+ <p id="status" role="status">Loading digits…</p>
+</div></header>
+
+<main>
+<section class="band" style="padding-top:20px" aria-label="Training step"><div class="wrap">
+ <div class="flow">
+  <figure>
+   <figcaption>Training image</figcaption>
+   <canvas class="map" id="cImg" width="28" height="28" aria-label="Current training image"></canvas>
+   <p class="info" id="imgInfo">&nbsp;</p>
+  </figure>
+  <div class="link"><div class="op">× (−η · δ)<small id="eq">&nbsp;</small></div><div class="track"></div></div>
+  <figure>
+   <figcaption id="updCap">This step's change</figcaption>
+   <canvas class="map" id="cUpd" width="28" height="28" aria-label="Weight change from this step"></canvas>
+   <p class="info" id="updInfo">&nbsp;</p>
+  </figure>
+  <div class="link"><div class="op">added to<small>every step</small></div><div class="track"></div></div>
+  <figure>
+   <figcaption id="wCap">Weights</figcaption>
+   <canvas class="map" id="cW" width="28" height="28" aria-label="Selected neuron's weights as a 28 by 28 image"></canvas>
+   <p class="info" id="wInfo">&nbsp;</p>
+  </figure>
+ </div>
+ <div class="key"><span>Negative</span><i></i><span>Positive</span><span>· each panel is scaled to its own largest value</span></div>
+
+ <div class="controls">
+  <button class="primary" id="play" disabled>Play</button>
+  <button id="stepBtn" disabled>Step once</button>
+  <label class="f">Speed
+   <select id="speed">
+    <option value="0">Slow: one step at a time</option>
+    <option value="1">1 step per frame</option>
+    <option value="10">10 steps per frame</option>
+    <option value="100">100 steps per frame</option>
+   </select></label>
+  <label class="f">Learning rate η
+   <select id="lr"><option>0.01</option><option>0.03</option><option>0.1</option><option>0.3</option></select></label>
+  <label class="f">Activation
+   <select id="act"><option value="sigmoid">Sigmoid</option><option value="relu">ReLU</option></select></label>
+  <label class="chk"><input type="checkbox" id="decay"> Weight decay</label>
+  <button id="reset" disabled>Reset weights</button>
+ </div>
+</div></section>
+
+<section class="band alt" aria-label="Details of this step"><div class="wrap cols">
+ <div>
+  <h3 id="aHead">How strongly the neuron fired</h3>
+  <div class="dval" id="aVal">–</div>
+  <div class="meter act"><div id="aBar"></div></div>
+  <p class="sub">Pixels × weights</p>
+  <canvas class="map small" id="cCon" width="28" height="28" aria-label="Each pixel multiplied by the neuron's weight for that pixel"></canvas>
+  <p id="aText" class="mute" style="margin-top:8px">&nbsp;</p>
+ </div>
+ <div>
+  <h3 id="dHead">δ: how much the neuron should change</h3>
+  <div class="dval" id="dVal">–</div>
+  <div class="meter"><div id="dBar"></div></div>
+  <p id="dText" class="mute">&nbsp;</p>
+ </div>
+ <div>
+  <h3>What the network guessed</h3>
+  <div class="probs" id="probs"></div>
+ </div>
+ <div>
+  <h3>Pick a neuron from hidden layer 1</h3>
+  <div class="grid" id="grid"></div>
+ </div>
+</div></section>
+
+<section class="band" aria-label="Progress"><div class="wrap">
+ <h2>Accuracy on 2,000 unseen test digits</h2>
+ <div class="figs">
+  <div class="fig" id="acc"><b id="accV">–</b><span>test accuracy</span></div>
+  <div class="fig"><b id="stepV">0</b><span>training steps</span></div>
+  <div class="fig"><b id="epV">1</b><span>pass through the data</span></div>
+  <div class="fig"><b id="recV">–</b><span>right in the last 500 steps</span></div>
+ </div>
+ <svg id="chart" role="img" aria-label="Test accuracy over training steps"></svg>
+</div></section>
+
+<section class="band alt explain" aria-label="Why it looks like this"><div class="wrap">
+ <h2>Why each update looks like the training digit</h2>
+ <div class="eqn">Δw<sub>j</sub> = −η · δ<sub>j</sub> · x</div>
+ <div class="cols">
+  <div><h3>One number times one image</h3><p>The gradient for neuron <i>j</i>'s 784 weights is its error signal δ<sub>j</sub> (one number) times the input image <b>x</b>. So the change is the image itself, scaled. Positive δ means the neuron's output should have been lower, so the digit is subtracted (blue). Negative δ means it should have been higher, so the digit is added (red).</p></div>
+  <div><h3>The weights are a sum of images</h3><p>Starting from random noise, the weight map is the initial noise plus thousands of faint, signed copies of training digits. That is why the patterns look like blurry strokes and fragments of digits, and why each neuron ends up responding to some shapes and rejecting others.</p></div>
+  <div><h3>The border never learns</h3><p>Pixels near the edge are almost always 0 in MNIST, so 0 × δ = 0 and their weights never move. They stay as the random noise they started with. Turn on weight decay and that noise slowly fades towards 0 while the centre keeps learning.</p></div>
+  <div><h3>Some steps barely matter</h3><p>When the network is already confident and right, the output error is tiny, so δ is tiny too. A neuron with sigmoid activation that is stuck near 0 or 1 also passes back very little. With ReLU, a neuron that was off for an image gets δ = 0 and learns nothing from it.</p></div>
+ </div>
+ <footer><p>Data: the first 10,000 MNIST training images and the first 2,000 test images (LeCun, Cortes and Burges). Training is plain stochastic gradient descent with a batch size of 1, softmax output and cross-entropy loss, all running in your browser.</p></footer>
+</div></section>
+</main>
+
+<span id="probe" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true"></span>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const N=784,H=25,H2=25,O=10,LAMBDA=1e-3;
+const S={sel:7,speed:0,lr:0.1,act:'sigmoid',decay:false};
+let D=null,net=null,order=null,pos=0,step=0,epoch=1,seed=1,playing=false,recent=[],hist=[],lastIdx=-1,lastDelta=0,lastLr=0.1,lastDec=1,lastT=0,dirty=true;
+const x=new Float32Array(N),z1=new Float32Array(H),a1=new Float32Array(H),z2=new Float32Array(H2),a2=new Float32Array(H2),z3=new Float32Array(O),p=new Float32Array(O);
+const d1=new Float32Array(H),d2=new Float32Array(H2),d3=new Float32Array(O),probs=new Float32Array(O),upd=new Float32Array(N),lastA1=new Float32Array(H),con=new Float32Array(N);
+
+function rng(s){return()=>{s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+let rand=rng(1);
+function shuffle(){for(let i=order.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[order[i],order[j]]=[order[j],order[i]]}}
+
+function init(){
+ rand=rng(seed);
+ const u=(n,fi,fo)=>{const a=new Float32Array(n),l=S.act==='relu'?Math.sqrt(6/fi):Math.sqrt(6/(fi+fo));for(let i=0;i<n;i++)a[i]=(rand()*2-1)*l;return a};
+ net={W1:u(H*N,N,H),b1:new Float32Array(H),W2:u(H2*H,H,H2),b2:new Float32Array(H2),W3:u(O*H2,H2,O),b3:new Float32Array(O)};
+ order=Uint16Array.from({length:D.ntr},(_,i)=>i);shuffle();
+ pos=0;step=0;epoch=1;recent=[];hist=[];lastIdx=-1;lastDelta=0;upd.fill(0);probs.fill(0);lastA1.fill(0);
+ hist.push({s:0,a:evalTest()});
+ dirty=true;
+}
+
+const act=z=>S.act==='relu'?(z>0?z:0):1/(1+Math.exp(-z));
+const dact=(z,a)=>S.act==='relu'?(z>0?1:0):a*(1-a);
+
+function forward(img){
+ for(let i=0;i<N;i++)x[i]=img[i]/255;
+ const {W1,b1,W2,b2,W3,b3}=net;
+ for(let j=0;j<H;j++){let s=b1[j];const o=j*N;for(let i=0;i<N;i++)if(x[i])s+=W1[o+i]*x[i];z1[j]=s;a1[j]=act(s)}
+ for(let k=0;k<H2;k++){let s=b2[k];for(let j=0;j<H;j++)s+=W2[k*H+j]*a1[j];z2[k]=s;a2[k]=act(s)}
+ let m=-Infinity;
+ for(let k=0;k<O;k++){let s=b3[k];for(let j=0;j<H2;j++)s+=W3[k*H2+j]*a2[j];z3[k]=s;if(s>m)m=s}
+ let t=0;for(let k=0;k<O;k++){p[k]=Math.exp(z3[k]-m);t+=p[k]}
+ let best=0;for(let k=0;k<O;k++){p[k]/=t;if(p[k]>p[best])best=k}
+ return best;
+}
+
+function evalTest(){
+ let c=0;for(let n=0;n<D.nte;n++)if(forward(D.tei.subarray(n*N,n*N+N))===D.tel[n])c++;
+ return c/D.nte;
+}
+
+function trainStep(){
+ const idx=order[pos++];
+ if(pos>=D.ntr){pos=0;epoch++;shuffle()}
+ const y=D.trl[idx],guess=forward(D.tri.subarray(idx*N,idx*N+N));
+ lastA1.set(a1);recent.push(guess===y?1:0);if(recent.length>500)recent.shift();
+ const {W1,b1,W2,b2,W3,b3}=net,lr=S.lr,dec=S.decay?1-lr*LAMBDA:1;
+ for(let k=0;k<O;k++)d3[k]=p[k]-(k===y?1:0);
+ for(let j=0;j<H2;j++){let s=0;for(let k=0;k<O;k++)s+=W3[k*H2+j]*d3[k];d2[j]=s*dact(z2[j],a2[j])}
+ for(let j=0;j<H;j++){let s=0;for(let k=0;k<H2;k++)s+=W2[k*H+j]*d2[k];d1[j]=s*dact(z1[j],a1[j])}
+ for(let k=0;k<O;k++){for(let j=0;j<H2;j++)W3[k*H2+j]=W3[k*H2+j]*dec-lr*d3[k]*a2[j];b3[k]-=lr*d3[k]}
+ for(let k=0;k<H2;k++){for(let j=0;j<H;j++)W2[k*H+j]=W2[k*H+j]*dec-lr*d2[k]*a1[j];b2[k]-=lr*d2[k]}
+ for(let j=0;j<H;j++){const o=j*N,g=lr*d1[j];
+  if(dec!==1)for(let i=0;i<N;i++)W1[o+i]*=dec;
+  if(g)for(let i=0;i<N;i++)if(x[i])W1[o+i]-=g*x[i];
+  b1[j]-=g}
+ const gs=lr*d1[S.sel];for(let i=0;i<N;i++)upd[i]=-gs*x[i];
+ lastIdx=idx;lastDelta=d1[S.sel];lastLr=lr;lastDec=dec;probs.set(p);
+ step++;
+ if(step<1000?step%100===0:step%1000===0)hist.push({s:step,a:evalTest()});
+ dirty=true;
+}
+
+/* colours */
+let C={};
+function rgb(v){const el=$('probe');el.style.color=v;const m=getComputedStyle(el).color.match(/[\d.]+/g).map(Number);return m.slice(0,3)}
+function readColors(){C={bg:rgb('var(--bg)'),ink:rgb('var(--ink)'),pos:rgb('var(--pos)'),neg:rgb('var(--neg)')}}
+const mix=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+
+function paint(cv,arr,off,mode){
+ const ctx=cv.getContext('2d'),im=ctx.createImageData(28,28),d=im.data;
+ let sc=0;if(mode==='div')for(let i=0;i<N;i++){const v=Math.abs(arr[off+i]);if(v>sc)sc=v}
+ for(let i=0;i<N;i++){
+  const v=arr[off+i];let c;
+  if(mode==='img')c=mix(C.bg,C.ink,v/255);
+  else{const t=sc?Math.max(-1,Math.min(1,v/sc)):0;c=mix(C.bg,t>0?C.pos:C.neg,Math.abs(t)**0.8)}
+  d[i*4]=c[0];d[i*4+1]=c[1];d[i*4+2]=c[2];d[i*4+3]=255}
+ ctx.putImageData(im,0,0);return sc;
+}
+
+const fmt=v=>{const a=Math.abs(v);return a===0?'0':a>=0.01?v.toFixed(3):v.toExponential(1)};
+
+function renderThumbs(){
+ if(!net)return;
+ document.querySelectorAll('#grid canvas').forEach((cv,j)=>paint(cv,net.W1,j*N,'div'));
+}
+
+function render(){
+ if(!net)return;
+ const n=S.sel+1;
+ $('updCap').textContent=`This step's change to neuron ${n}`;
+ $('wCap').textContent=`Neuron ${n}'s 784 weights`;
+ if(lastIdx>=0){
+  paint($('cImg'),D.tri,lastIdx*N,'img');
+  const y=D.trl[lastIdx];let g=0;for(let k=1;k<O;k++)if(probs[k]>probs[g])g=k;
+  $('imgInfo').innerHTML=`Label <b>${y}</b> · network guessed <b>${g}</b>${g===y?'':' (wrong)'}`;
+  const sc=paint($('cUpd'),upd,0,'div');
+  $('updInfo').innerHTML=sc?`<b>${lastDelta>0?'Subtracted':'Added'}</b> · largest change ${fmt(sc)}`:'<b>No change</b> · δ was 0';
+  $('eq').textContent=`−${S.lr} × ${fmt(lastDelta)}`;
+ }else{
+  for(const id of['cImg','cUpd']){const c=$(id).getContext('2d');c.fillStyle=`rgb(${C.bg})`;c.fillRect(0,0,28,28)}
+  $('imgInfo').textContent='Press Play or Step once to start.';$('updInfo').innerHTML='&nbsp;';$('eq').innerHTML='&nbsp;';
+ }
+ const ws=paint($('cW'),net.W1,S.sel*N,'div');
+ $('wInfo').innerHTML=`Largest weight ${fmt(ws)}`;
+ /* activation and pixels x weights, using the weights as they were when the network made this guess */
+ $('aHead').textContent=`How strongly neuron ${n} fired`;
+ $('dHead').textContent=`δ: how much neuron ${n} should change`;
+ if(lastIdx>=0){
+  const o=S.sel*N,g=lastLr*lastDelta;let ps=0,ng=0;
+  for(let i=0;i<N;i++){const xi=D.tri[lastIdx*N+i]/255,wb=(net.W1[o+i]+g*xi)/lastDec,c=xi*wb;con[i]=c;if(c>0)ps+=c;else ng+=c}
+  const b=net.b1[S.sel]+g,z=ps+ng+b,a=lastA1[S.sel];
+  paint($('cCon'),con,0,'div');
+  let top=1;if(S.act==='relu')for(let j=0;j<H;j++)top=Math.max(top,lastA1[j]);
+  $('aVal').textContent=a.toFixed(2);
+  $('aBar').style.width=Math.min(100,a/top*100)+'%';
+  const f=S.act==='relu'?'ReLU':'sigmoid',sg=v=>(v<0?'−':'+')+Math.abs(v).toFixed(2);
+  $('aText').textContent=`Red pixels pushed it up by ${sg(ps)} and blue pixels held it back by ${sg(ng)}. With its bias of ${sg(b)}, the total is ${sg(z)}, and ${f}(${z.toFixed(2)}) = ${a.toFixed(2)}.${S.act==='relu'?' The bar is scaled to the strongest neuron in the layer.':' 0 is off and 1 is fully on.'}`;
+ }else{
+  const c=$('cCon').getContext('2d');c.fillStyle=`rgb(${C.bg})`;c.fillRect(0,0,28,28);
+  $('aVal').textContent='–';$('aBar').style.width='0';$('aText').innerHTML='&nbsp;';
+ }
+ /* delta */
+ $('dVal').textContent=lastIdx<0?'–':`δ = ${fmt(lastDelta)}`;
+ const w=Math.min(50,Math.abs(lastDelta)/0.05*50),bar=$('dBar');
+ bar.style.width=w+'%';bar.style.left=lastDelta>0?'50%':(50-w)+'%';bar.style.background=lastDelta>0?'var(--neg)':'var(--pos)';
+ const tiny=Math.abs(lastDelta)<0.002?' δ is tiny because the guess was already close to right, so there is almost nothing to fix.':'';
+ $('dText').textContent=lastIdx<0?'':lastDelta===0?'Changing this neuron would not have changed the error for this image, so it learned nothing from it.':(lastDelta>0?`Firing less would have improved the guess, so the image is subtracted from neuron ${n}'s weights.`:`Firing more would have improved the guess, so the image is added to neuron ${n}'s weights.`)+tiny;
+ /* probabilities */
+ const y=lastIdx>=0?D.trl[lastIdx]:-1;let g=0;for(let k=1;k<O;k++)if(probs[k]>probs[g])g=k;
+ $('probs').innerHTML=Array.from(probs,(v,k)=>`<div class="pr${k===y?' lab':''}${lastIdx>=0&&k===g&&g!==y?' wrong':''}"><span>${k}</span><div class="b"><i style="width:${(v*100).toFixed(1)}%"></i></div><span>${(v*100).toFixed(0)}%</span></div>`).join('');
+ document.querySelectorAll('#grid button').forEach((b,j)=>b.setAttribute('aria-pressed',j===S.sel));
+ renderThumbs();
+ /* stats */
+ const last=hist[hist.length-1];
+ $('accV').textContent=last?(last.a*100).toFixed(1)+'%':'–';
+ $('stepV').textContent=step.toLocaleString();
+ $('epV').textContent=epoch;
+ $('recV').textContent=recent.length?(recent.reduce((a,b)=>a+b,0)/recent.length*100).toFixed(0)+'%':'–';
+ drawChart();
+}
+
+let chartKey='';
+function drawChart(){
+ const svg=$('chart'),W=svg.clientWidth,Hh=220;if(!W)return;
+ const key=W+':'+hist.length+':'+document.documentElement.dataset.theme;if(key===chartKey)return;chartKey=key;
+ const pl=44,pr=64,pt=12,pb=30,maxS=Math.max(1000,hist.length?hist[hist.length-1].s:0);
+ const X=s=>pl+s/maxS*(W-pl-pr),Y=a=>pt+(1-a)*(Hh-pt-pb);
+ let g='';
+ for(const a of[0,.25,.5,.75,1])g+=`<line x1="${pl}" x2="${W-pr}" y1="${Y(a)}" y2="${Y(a)}" stroke="var(--rule)"/><text x="${pl-8}" y="${Y(a)+4}" text-anchor="end" font-size="13" fill="var(--mute)">${a*100}%</text>`;
+ g+=`<line x1="${pl}" x2="${W-pr}" y1="${Y(.1)}" y2="${Y(.1)}" stroke="var(--mute)" stroke-dasharray="4 4"/><text x="${W-pr+6}" y="${Y(.1)+4}" font-size="13" fill="var(--mute)">chance</text>`;
+ g+=`<text x="${pl}" y="${Hh-8}" font-size="13" fill="var(--mute)">0</text><text x="${W-pr}" y="${Hh-8}" text-anchor="end" font-size="13" fill="var(--mute)">${maxS.toLocaleString()} steps</text>`;
+ if(hist.length){
+  g+=`<polyline fill="none" stroke="var(--grn)" stroke-width="3" stroke-linejoin="round" points="${hist.map(h=>X(h.s).toFixed(1)+','+Y(h.a).toFixed(1)).join(' ')}"/>`;
+  const l=hist[hist.length-1];
+  g+=`<circle cx="${X(l.s)}" cy="${Y(l.a)}" r="5" fill="var(--grn)"/><text x="${X(l.s)+8}" y="${Y(l.a)+(l.a>.9?14:-8)}" font-size="14" font-weight="800" fill="var(--ink)">${(l.a*100).toFixed(1)}%</text>`;
+ }
+ svg.setAttribute('viewBox',`0 0 ${W} ${Hh}`);svg.innerHTML=g;
+}
+const chartRO=new ResizeObserver(()=>{chartKey='';drawChart()});chartRO.observe($('chart'));
+
+/* loop */
+function frame(t){
+ if(playing&&D){
+  if(S.speed===0){if(t-lastT>700){trainStep();lastT=t}}
+  else for(let i=0;i<S.speed;i++)trainStep();
+ }
+ if(dirty){dirty=false;render()}
+ requestAnimationFrame(frame);
+}
+function setPlaying(v){playing=v;$('play').textContent=v?'Pause':'Play';lastT=0}
+
+/* controls */
+$('grid').innerHTML=Array.from({length:H},(_,j)=>`<button type="button" aria-label="Neuron ${j+1}" aria-pressed="false"><canvas width="28" height="28"></canvas></button>`).join('');
+$('grid').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;S.sel=[...b.parentNode.children].indexOf(b);upd.fill(0);if(lastIdx>=0){lastDelta=d1[S.sel];const gs=lastLr*lastDelta;for(let i=0;i<N;i++)upd[i]=-gs*D.tri[lastIdx*N+i]/255}dirty=true;save()});
+$('play').addEventListener('click',()=>setPlaying(!playing));
+$('stepBtn').addEventListener('click',()=>{setPlaying(false);trainStep()});
+$('speed').addEventListener('change',e=>{S.speed=+e.target.value;save()});
+$('lr').addEventListener('change',e=>{S.lr=+e.target.value;save()});
+$('decay').addEventListener('change',e=>{S.decay=e.target.checked;save()});
+$('act').addEventListener('change',e=>{S.act=e.target.value;S.lr=S.act==='relu'?0.01:0.1;$('lr').value=String(S.lr);seed++;init();save()});
+$('reset').addEventListener('click',()=>{seed++;init()});
+
+function save(){}
+window.claude?.hot?.snapshot?.(()=>({...S}));
+
+function applySettings(d){
+ for(const k of Object.keys(S))if(d&&k in d)S[k]=d[k];
+ $('speed').value=String(S.speed);$('lr').value=String(S.lr);$('act').value=S.act;$('decay').checked=S.decay;
+}
+
+new MutationObserver(()=>{readColors();chartKey='';dirty=true}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{readColors();dirty=true});
+
+async function load(){
+ const st=$('status'),mb=b=>(b/1048576).toFixed(1)+' MB';
+ const lr=await fetch('mnist-labels.json');if(!lr.ok)throw new Error('labels HTTP '+lr.status);
+ const L=await lr.json();
+ const r=await fetch('mnist-images.png');if(!r.ok)throw new Error('images HTTP '+r.status);
+ const total=+r.headers.get('Content-Length')||0,rd=r.body.getReader(),parts=[];let got=0;
+ for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;st.textContent=`Loading digits… ${mb(got)}${total?' of '+mb(total):' received'}`}
+ st.textContent='Unpacking digits…';
+ const bmp=await createImageBitmap(new Blob(parts,{type:'image/png'}),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
+ const cv=document.createElement('canvas');cv.width=bmp.width;cv.height=bmp.height;
+ const cx=cv.getContext('2d',{willReadFrequently:true});cx.drawImage(bmp,0,0);
+ const px=cx.getImageData(0,0,bmp.width,bmp.height).data,ntr=L.train.length,nte=L.test.length;
+ if(bmp.width!==N||bmp.height!==ntr+nte)throw new Error('unexpected image size');
+ const all=new Uint8Array(N*(ntr+nte));for(let i=0;i<all.length;i++)all[i]=px[i*4];
+ D={ntr,nte,trl:Uint8Array.from(L.train),tel:Uint8Array.from(L.test),tri:all.subarray(0,ntr*N),tei:all.subarray(ntr*N)};
+}
+
+function start(d){
+ applySettings(d);readColors();
+ requestAnimationFrame(frame);
+ load().then(()=>{
+  init();
+  $('status').textContent=`Ready: ${D.ntr.toLocaleString()} training digits loaded.`;
+  for(const id of['play','stepBtn','reset'])$(id).disabled=false;
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)setPlaying(true);
+ }).catch(e=>{$('status').textContent='Could not load the digits: '+e.message});
+}
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+}
+</script>
+</body>
+</html>
